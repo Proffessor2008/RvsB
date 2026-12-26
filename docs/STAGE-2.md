@@ -1,5 +1,7 @@
 # Этап 2 — движок, ИИ и WebSocket
 
+> **Исторический снимок.** Отчёт об этапе 2 на момент его завершения; детали и числа могут не соответствовать версии 0.5.0. Актуальный срез — [README](../README.md), [GAME-OVERVIEW](GAME-OVERVIEW.md) и [HORIZON-4](HORIZON-4.md); навигатор — [карта документации](README.md).<!-- history-banner -->
+
 **Статус:** завершён и принят. Дата среза: 20.12.2026. Контракт этапа —
 [STAGE-2-CONTRACT.md](STAGE-2-CONTRACT.md); UI — [STAGE-3.md](STAGE-3.md).
 

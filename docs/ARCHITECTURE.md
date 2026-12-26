@@ -933,6 +933,10 @@ match_id + сторона (до 8 последних областей); новы
   переиспользует false_positive (новый инцидент; contractor исключён) —
   ручной FP sticky; CDP: FP 4с → false_positive + E#5–7 отозваны, Undo →
   investigating + evidence restored.
+* **Stage 26:** UI-scale 115/130% — workspace по clientWidth/clientHeight, проценты
+  вместо `vh` в лобби/модалках, порталы Конструктора в `#root`, drag/resize
+  `/ scale`, `clampWorkspace` при смене масштаба, sticky-футер свитчера;
+  IP узлов слегка рандомизируются (последний октет) с переписыванием текстов.
 * **P2:** initBridge offline/error → lobbyOpen true; offline/error lobby не
   закрывается Esc/фон/X (X disabled). В online-idle X/Esc/фон закрывают меню,
   возврат — кнопка «МЕНЮ» в HUD (Stage 25).

@@ -1,5 +1,7 @@
 # Stage 25 — «Хардкор / Чистый терминал (Bare Terminal)» + хотфикс меню режимов
 
+> **Исторический снимок.** Отчёт об этапе 25 на момент его завершения; детали и числа могут не соответствовать версии 0.5.0. Актуальный срез — [README](../README.md), [GAME-OVERVIEW](GAME-OVERVIEW.md) и [HORIZON-4](HORIZON-4.md); навигатор — [карта документации](README.md).<!-- history-banner -->
+
 Статус: реализовано и проверено 22.12.2026. Надстройка над финальным релизом
 Stage 24; движок матча не переписывался.
 
@@ -85,12 +87,12 @@ Stage 24; движок матча не переписывался.
   (установщик без подписи); release exe проверен smoke-тестом.
 * `npm run smoke:network -- --exe=release/rvb-desktop.exe` — **PASS**
   (24 проверки, обычный non-hardcore Host/Join, без JS-исключений).
-* Release: `npx tauri build`, release exe **6 281 216 Б**, SHA-256
-  `CD8C2E78E8E64AA622783D500F28E5D256D68B184EDCB0DBF7AA6807495B9293`;
-  NSIS **3 961 139 Б (3,78 МиБ)**, SHA-256
-  `6D70DBAEB0FC7AEACA438160DEBDE412B7888C26B6A0867011D2F6902C4A1F0F`.
-  Debug exe **22 966 784 Б**, SHA-256
-  `DFBA0357BDCC8582FCDE8BB6C6ADD44187E30B4951C0B848EACEF1304A11F329`; копия в
+* **Актуальные после Stage 27:** release exe **6 476 800 Б**, SHA-256
+  `A1732C7781EC317870B3023430B4137CD0E916083A2E2D0BD3F5830068B524AD`;
+  NSIS **3 997 268 Б (3,81 МиБ)**, SHA-256
+  `A6448D74274A24E5AA3EF8E6287EF7C2FD6943E4B5D68A78E0965F678A380E08`.
+  Debug exe **23 589 376 Б**, SHA-256
+  `84A5F3650B85E15DDF2B973F9C09C63D4579CD24BC9CA5C6BC5C59EB013AEA09`; копия в
   `%LOCALAPPDATA%\RvB\runtime\rvb-desktop.exe` обновлена и совпадает.
 * Артефакты: `release/RVB-Console_0.1.0_x64-setup.exe`, `release/rvb-desktop.exe`,
   `release/SHA256SUMS.txt`, `release/README.txt` (обновлены).

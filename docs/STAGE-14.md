@@ -1,5 +1,7 @@
 # Stage 14 — Anti-Forensics, BotProfile, exfil_bytes_per_sec, 23 инструмента и бонус «Личность»
 
+> **Исторический снимок.** Отчёт об этапе 14 на момент его завершения; детали и числа могут не соответствовать версии 0.5.0. Актуальный срез — [README](../README.md), [GAME-OVERVIEW](GAME-OVERVIEW.md) и [HORIZON-4](HORIZON-4.md); навигатор — [карта документации](README.md).<!-- history-banner -->
+
 Итерация 20–21 (21.12.2026). Финальный этап плана: закрыты spoof-log с
 CounterProof, BotProfile-паспорта (Variant A), скорость эксфильтрации,
 23-й арсенал (sessions/revoke) и отдельный бонусный модуль «Личность» из трёх

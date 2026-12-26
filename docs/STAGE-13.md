@@ -1,5 +1,7 @@
 # Stage 13 — ScenarioBlueprint: архетипы смены, EngineModifiers и seeded-инъекты
 
+> **Исторический снимок.** Отчёт об этапе 13 на момент его завершения; детали и числа могут не соответствовать версии 0.5.0. Актуальный срез — [README](../README.md), [GAME-OVERVIEW](GAME-OVERVIEW.md) и [HORIZON-4](HORIZON-4.md); навигатор — [карта документации](README.md).<!-- history-banner -->
+
 Итерация 19 (21.12.2026). Сценарий теперь можно собирать из слоёв: базовая
 топология Iron Harbor + архетип смены + <code>EngineModifiers</code> + injects.
 <code>ScenarioBlueprint::new(archetype, seed).compile()</code> использует
