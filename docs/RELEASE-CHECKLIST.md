@@ -19,7 +19,7 @@
 
 | Команда | Что проверяет | Ожидание |
 | --- | --- | --- |
-| `cargo test --workspace --locked` | Единственный автоматический unit/integration-набор проекта: Rust-ядро, live-сценарии, сеть (46 наборов, 386 тестов в H0) | все зелёные |
+| `cargo test --workspace --locked` | Единственный автоматический unit/integration-набор проекта: Rust-ядро, live-сценарии, сеть (в 0.5.0 — 48 наборов, 399 тестов; в H0 было 46 и 386) | все зелёные |
 | `npm run build` | Типы TS (`tsc -b`, `noEmit`) + Vite-бандл; отдельного `typecheck`/`test`-скрипта и фронтенд-раннера (Vitest и т.п.) в проекте нет — UI проверяется реальными прогонами ниже | exit 0, `dist/` собран |
 | `node scripts/smoke-a11y.mjs` | Реальное окно: fresh/bonus/returning лобби, `firstVisit`, фокус-ловушка и возврат фокуса, aria-live, focus-visible, пауза SIEM с клавиатуры | `PASSED` (все строки `ok`) |
 | `node scripts/smoke-network.mjs` | Два реальных окна: HOST/JOIN, синхронизация, отключение, room_closed | exit 0 |
@@ -42,10 +42,10 @@
 | 130% | `node scripts/verify-hardcore.mjs --ui-scale=130 --label=hardcore-130` | PASS, `--rvb-ui-scale=130` |
 | 1366×768 | `node scripts/verify-hardcore.mjs --width=1366 --height=768 --label=hardcore-1366x768` | PASS, нет горизонтального переполнения |
 | 1180×720 | `node scripts/verify-hardcore.mjs --width=1180 --height=720 --label=hardcore-1180x720` | PASS (минимальный размер окна), нет переполнения |
-| 1366×768 × 115% | `node scripts/verify-hardcore.mjs --width=1366 --height=768 --ui-scale=115 --label=hardcore-1366x768-115` | PASS, 23/23 |
-| 1366×768 × 130% | `node scripts/verify-hardcore.mjs --width=1366 --height=768 --ui-scale=130 --label=hardcore-1366x768-130` | PASS, 23/23 |
-| 1180×720 × 115% | `node scripts/verify-hardcore.mjs --width=1180 --height=720 --ui-scale=115 --label=hardcore-1180x720-115` | PASS, 23/23 |
-| 1180×720 × 130% | `node scripts/verify-hardcore.mjs --width=1180 --height=720 --ui-scale=130 --label=hardcore-1180x720-130` | PASS, 23/23 |
+| 1366×768 × 115% | `node scripts/verify-hardcore.mjs --width=1366 --height=768 --ui-scale=115 --label=hardcore-1366x768-115` | PASS |
+| 1366×768 × 130% | `node scripts/verify-hardcore.mjs --width=1366 --height=768 --ui-scale=130 --label=hardcore-1366x768-130` | PASS |
+| 1180×720 × 115% | `node scripts/verify-hardcore.mjs --width=1180 --height=720 --ui-scale=115 --label=hardcore-1180x720-115` | PASS |
+| 1180×720 × 130% | `node scripts/verify-hardcore.mjs --width=1180 --height=720 --ui-scale=130 --label=hardcore-1180x720-130` | PASS |
 
 > Окно игры по умолчанию полноэкранное; размеры 1366×768 и 1180×720 задаются
 > через `--width/--height` (CDP `Browser.setWindowBounds` + `Emulation.setDeviceMetricsOverride`

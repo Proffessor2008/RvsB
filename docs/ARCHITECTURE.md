@@ -1,16 +1,25 @@
 # Архитектура Red vs Blue
 
-> Документ описывает итоговую архитектуру после Этапов 1–3. Разделы 1–8 —
-> доменная модель, границы раскрытия и IPC-фундамент; раздел 9 — безопасность
-> после подключения сети и ИИ; раздел 10 — runtime, транспорт и рабочий стол.
+> **Актуально на 0.5.0 (26.12.2026; Stage 27 + горизонты H0–H4).** Техническая
+> архитектура игры. Сводный обзор — [GAME-OVERVIEW.md](GAME-OVERVIEW.md), кампания —
+> [CAMPAIGN.md](CAMPAIGN.md), навигатор по документации — [docs/README.md](README.md).
+> 
+> **Как читать.** Разделы 1–9 — доменная модель, границы раскрытия и
+> IPC-фундамент Этапов 1–2; они сохранены как объяснение базы, а места, где
+> поведение изменилось к 0.5.0, помечены пометкой «Актуально» и отсылкой к §11.
+> Раздел 10 — хронология Stage 2–24: это датированные срезы, числа в них — на
+> дату этапа. **Раздел 11 — актуальное продолжение:** Stage 25–27, горизонты
+> H0–H4 (0.1.4–0.5.0), границы доверия, тесты, артефакты и известные долги.
 > Исторический срез первого этапа — [STAGE-1.md](STAGE-1.md).
 
 ## 1. Что решаем
 
 Red vs Blue — десктопная тактическая игра в реальном времени, где Red Team
 атакует, а Blue Team защищает небольшую корпоративную сеть. Матч длится
-10–15 минут. Игра асимметрична: Red получает одну скрытую главную цель и две
-ложные, Blue — полную карту, целостность инфраструктуры и SLA-ограничения.
+10–13 минут (600–780 секунд в зависимости от карты). Игра асимметрична: Red
+получает одну скрытую главную цель и две ложные, Blue — состояние инфраструктуры,
+SLA-ограничения и (в Standard fog) только те знания о компрометации, которые
+подтверждают улики; топология и порты Blue известны. Подробнее — §5 и §11.6.
 
 Ключевое архитектурное требование: **истина о матче живёт только в Rust**.
 Frontend — тонкий клиент: он отправляет строку команды и сторону, получает уже
@@ -18,7 +27,7 @@ Frontend — тонкий клиент: он отправляет строку �
 Никакой парсинг, таймеры, проверка целей, расчёт шума или SLA не дублируются
 в TypeScript.
 
-Этап 1 закладывает фундамент:
+Исторический фундамент Этапа 1 (объём — на момент этапа):
 
 1. полную структуру Tauri v2-проекта (безопасный минимум уже запускается);
 2. строго типизированную доменную модель (`Node`, `Port`, `Vulnerability`,
@@ -28,8 +37,10 @@ Frontend — тонкий клиент: он отправляет строку �
 4. команды Tauri и фильтрацию состояния по сторонам (туман войны / секретная
    цель), чтобы заложить безопасный IPC с первого дня.
 
-Сетевой слой, ИИ, исполняющий планировщик и полноценный рабочий стол — Этапы 2–3
-(см. раздел 10).
+Сетевой слой, ИИ, исполняющий планировщик и полноценный рабочий стол появились в
+Этапах 2–3 (раздел 10). Актуальная runtime-картина — §10–§11; сегодня в игре 23
+утилиты, 4 карты, 12 кампанийных и 3 бонусных миссии, Полигон-тренажёр, сеть
+1×1 и горизонты H0–H4.
 
 ## 2. Слои и направление зависимостей
 
@@ -38,12 +49,11 @@ Frontend — тонкий клиент: он отправляет строку �
 │  WebView: React + TypeScript + Tailwind + Zustand                   │
 │  src/  — только отображение и вызовы IPC; никакой игровой логики    │
 └───────────────────────────────┬────────────────────────────────────┘
-                                │ invoke (JSON): team, line, difficulty
-                                ▼  get_game_view / reset_game / preview_command
-                                   get_command_catalog
+                                │ invoke (JSON): 28 команд (см. §8); team, line,
+                                ▼  difficulty; только GameView/ExecutionPlan/ошибки
 ┌────────────────────────────────────────────────────────────────────┐
 │  Tauri v2 shell: src-tauri/                                        │
-│  SharedGame { game: Arc<Mutex<GameState>>, match_sequence }         │
+│  AppState { session: Mutex<CurrentSession>, match_sequence, … }      │
 │  IPC-команды: тонкая сериализация, ошибки → JSON, блокировка мьютекса│
 └───────────────────────────────┬────────────────────────────────────┘
                                 │ прямые вызовы Rust-функций
@@ -62,6 +72,10 @@ Frontend — тонкий клиент: он отправляет строку �
 └────────────────────────────────────────────────────────────────────┘
 ```
 
+Схема выше показывает фундамент Этапа 1. Сейчас между IPC и `rvb-core` стоит
+`rvb-live::MatchEngine` (runtime, задачи, SLA, ИИ), появились `rvb-net` и Полигон;
+состояние по-прежнему сериализуется только как `GameView`. Детали — §10–§11.
+
 Зависимости направлены только вниз. `rvb-core` не знает о Tauri, WebSocket,
 файловой системе или UI; его можно тестировать как обычную библиотеку и
 переиспользовать в headless-сервере Этапа 2. Tauri-оболочка не содержит правил
@@ -69,80 +83,61 @@ Frontend — тонкий клиент: он отправляет строку �
 
 ## 3. Структура репозитория
 
+Актуальное дерево на 0.5.0 (сокращённо; полный список — в репозитории).
+
 ```
 red-vs-blue/
 ├── Cargo.toml                     workspace: rvb-core + rvb-live + rvb-net + src-tauri
-├── Cargo.lock
-├── package.json                   Vite/React/Tailwind/Zustand/xterm deps
-├── index.html
-├── vite.config.ts  tsconfig*.json  tailwind.config.ts  postcss.config.js
+├── Cargo.lock  package.json  package-lock.json  vite.config.ts  tsconfig*.json
 ├── scenarios/
-│   ├── iron-harbor.json           встроенный сценарий: 7 узлов, 7 связей
-│   └── campaign/                  все 12 JSON: CampaignMeta, required_tools, briefing, background_traffic
-├── crates/rvb-core/
-│   ├── Cargo.toml
-│   ├── examples/stage1_probe.rs   воспроизводимый smoke-прогон
-│   ├── tests/                     интеграционные тесты (QA-набор)
+│   ├── iron-harbor.json           канон: 7 узлов, 7 связей, 780 с
+│   ├── maps/                      H4, карты-данные: change-window.json, quiet-thursday.json, honey-segments.json
+│   └── campaign/                  12 JSON миссий кампании (6 Red + 6 Blue)
+├── crates/rvb-core/               домен и планировщик без Tauri/сети
+│   ├── examples/stage1_probe.rs
+│   ├── tests/                     интеграционные тесты ядра (сценарий, nmap/iptables, Stage 2, 10–14, 23, IP-рандомизация…)
 │   └── src/
-│       ├── lib.rs                 публичные реэкспорты
-│       ├── view.rs                GameView, NodeView, ObjectiveView, view_for
-│       ├── model/
-│       │   ├── id.rs              NodeId, ObjectiveId
-│       │   ├── tool.rs            ToolId (23 утилиты, владелец-сторона)
-│       │   ├── network.rs         Ipv4Net, Node, Port, Vulnerability,
-│       │   │                      VirtualFile, Process, Backdoor, links
-│       │   ├── player.rs          Team, ResourceDemand, PlayerResources,
-│       │   │                      KnowledgeBase, PlayerState (access/pivots/
-│       │   │                      known_attackers)
-│       │   ├── campaign.rs        CampaignBranch/Meta/State, catalog, validation
-│       │   ├── objective.rs       ObjectiveKind (вкл. ReconTargets), ObjectiveBoard
-│       │   ├── log.rs             LogEntry, LogDraft, LogVisibility
-│       │   ├── firewall.rs        FirewallRuleSpec, FirewallRule, state, SLA
-│       │   ├── state.rs           GameMode, MatchClock, IntegrityState,
-│       │   │                      GameJob, MatchResult, GameState
-│       │   └── scenario.rs        ScenarioDefinition + инварианты + загрузка
-│       └── command/
-│           ├── lexer.rs           безопасная токенизация, лимиты
-│           ├── error.rs           CommandErrorCode, CommandError
-│           ├── nmap.rs            NmapCommand, NmapTiming, PortSelection
-│           ├── iptables.rs        IptablesCommand + ufw-алиас
-│           ├── ops.rs             common cost/noise helpers + ops/red.rs,
-│           │                      ops/blue.rs: AST/парсеры всех 23 утилит
-│           ├── plan.rs            NoiseForecast, EffectIntent, ExecutionPlan,
-│           │                      plan_command для всех утилит, SLA, логи
-│           └── mod.rs             parse_command + ParsedCommand (все утилиты)
-├── crates/rvb-live/               Stage 2 runtime (без Tauri/сети)
-│   ├── src/engine.rs              MatchEngine, очередь, эффекты, SLA, победы
-│   ├── src/ai.rs                  RedAi, BlueAi (только &GameView)
-│   └── tests/                     engine_core, red/blue_effects, ai, campaign, background (96 тестов)
-├── crates/rvb-net/                Stage 2 WebSocket (tokio-tungstenite)
-│   ├── src/{host,client,protocol,error}.rs
-│   ├── tests/                     25 loopback-тестов
-│   └── README.md                  API, протокол, Tauri integration
+│       ├── lib.rs  view.rs        реэкспорты; GameView, view_for (граница раскрытия)
+│       ├── model/                 blueprint, bonus, bot_profile, campaign, containment, evidence,
+│       │                          firewall, id, incident, inject, ledger, log, network, objective,
+│       │                          player, report, sandbox, scenario, state, tool
+│       └── command/               lexer, error, nmap, iptables, ops/, plan, mod — парсеры и планировщик 23 утилит
+├── crates/rvb-live/               runtime без Tauri/сети
+│   ├── src/engine.rs              MatchEngine: очередь, эффекты, SLA, улики, инциденты, containment
+│   ├── src/ai.rs                  RedAi, BlueAi (только &GameView; H3 triage и sqlmap-probe)
+│   └── tests/                     engine_core, red/blue_effects, ai, campaign, background_traffic, fog,
+│                                  incidents, containment, identity, h3_honest, h4_maps и др.
+├── crates/rvb-net/                WebSocket (tokio-tungstenite), LAN 1×1
+│   ├── src/{host,client,protocol,error}.rs   HostSession::rematch, ClientSession
+│   ├── tests/                     host_client, protocol, raw_protocol, timeouts, common
+│   └── README.md                  API и протокол
+├── src-tauri/src/                 main.rs, lib.rs (28 команд), session.rs, commands.rs, hints.rs, catalog.rs
 ├── src/                           React-клиент
 │   ├── main.tsx  App.tsx  index.css  vite-env.d.ts
-│   ├── lib/      ipc.ts, types.ts, labels.ts, layout.ts, builderSpecs.ts,
-│   │             completion.ts
-│   ├── store/    gameStore.ts (Zustand)
-│   └── components/ WindowManager, TopBar, Taskbar, TerminalWindow,
-│                   CommandBuilder, NetworkGraph, SiemLogsWindow,
-│                   OperationsWindow, ObjectivesWindow, NotesWindow,
-│                   TutorialAssistant, LobbyModal, ResultOverlay, Icons
-├── src-tauri/
-│   ├── Cargo.toml  build.rs  tauri.conf.json  app-icon.png
-│   ├── capabilities/default.json
-│   ├── icons/…                   32/128/128@2x/ico/icns + tauri icon set
-│   └── src/       main.rs, lib.rs, session.rs, commands.rs, hints.rs, catalog.rs
-├── scripts/run-demo.ps1          ASCII-безопасный запуск embedded debug-сборки
-├── scripts/smoke-network.mjs      реальный два-оконный HOST/JOIN E2E-смоук (24 проверки)
-└── docs/
-    ├── ARCHITECTURE.md
-    ├── COMMAND_MODEL.md
-    ├── STAGE-1.md  STAGE-2.md  STAGE-3.md  STAGE-4.md  STAGE-5.md  STAGE-6.md  STAGE-7.md  STAGE-8.md  STAGE-9.md  STAGE-10.md  STAGE-11.md  STAGE-12.md  STAGE-13.md  STAGE-14.md  STAGE-15.md  STAGE-16.md  STAGE-17.md  STAGE-18.md  STAGE-19.md  STAGE-20.md  STAGE-21.md  STAGE-22.md  STAGE-23.md  STAGE-24.md
-    ├── CAMPAIGN.md              сюжетная библия, 12 миссий + бонус «Личность» (3), покрытие 23 утилит, фон, мануалы
-    ├── STAGE-2-CONTRACT.md      внутренний контракт Этапа 2
-    └── screenshots/              stage1-*, stage3-*, stage5-campaign-*, stage6-b1-ambient-siem.png
+│   ├── lib/                       18 модулей: ipc, types, labels, layout, builderSpecs, builderDraft, maps,
+│   │                              completion, toolManual, terminalStructured, useFocusTrap, debut, glossary,
+│   │                              funnel, sandboxExercises, sandboxExchange, course, replay
+│   ├── store/                     gameStore.ts (Zustand), exerciseStore.ts
+│   └── components/                30 компонентов: WindowManager, TopBar, Taskbar, TerminalWindow, CommandBuilder,
+│                                  NetworkGraph, SiemLogsWindow, OperationsWindow, ObjectivesWindow, NotesWindow,
+│                                  TutorialAssistant, LobbyModal, ResultOverlay, PostMortem, PreparationOverlay,
+│                                  SandboxPanel, SandboxBar, DebutShift, FieldManual, FirstContactHost, TermHint,
+│                                  FirstMatchChecklist, GoalStrip, FunnelTracker, IncidentCards, ReplayModal,
+│                                  ExerciseHud, ExercisePanel, ExerciseDebrief, Icons
+├── scripts/                       18 элементов: verify-horizon1..4, verify-hardcore, verify-release,
+│                                  verify-build-repro, smoke-a11y, smoke-network, smoke-h1-hardcore,
+│                                  smoke-h1-skip, test-course, test-h4, author-h4-maps, capture-gallery,
+│                                  run-demo, backup-release, lib/…
+├── docs/                          46 md + 1 txt: README (навигатор), GAME-OVERVIEW, ARCHITECTURE, CAMPAIGN,
+│                                  HORIZON-0..4, PLAN-HORIZONS, GALLERY, RELEASE-CHECKLIST, USABILITY-PROTOCOL,
+│                                  STAGE-1..27, STAGE-2-CONTRACT, ENTRY-AUDIT*, REALISM-PROPOSAL, COMMAND_MODEL,
+│                                  screenshots/ (263 файла), перспектива линейки игр.txt
+├── reports/h0..h4/                 логи и замеры горизонтов
+└── release/                       README.txt, SHA256SUMS.txt, RVB-Console_0.5.0_x64-setup.exe, rvb-desktop.exe
 ```
+
+Дополнительные каталоги `dist/` (сборка Vite), `src-tauri/target/` и `node_modules/`
+не являются исходниками и в дерево не входят.
 
 ## 4. Владение состоянием и многопоточность
 
@@ -166,7 +161,8 @@ red-vs-blue/
 * **Детерминизм:** парсеры/планировщик и движок используют целочисленные формулы
   и независимы от системного времени; одинаковые `GameState` + команда дают
   одинаковый `ExecutionPlan`, а `advance` — детерминированный результат.
-  `Intern/Intern` AI-vs-AI-прогон побайтно воспроизводим.
+  `Intern/Intern` AI-vs-AI-прогон побайтно воспроизводим. (Актуально: детали
+  детерминизма blueprint/seed и PvP-реванша — §11.6–§11.7.)
 
 ## 5. Граница раскрытия данных (view boundary)
 
@@ -190,14 +186,30 @@ red-vs-blue/
 
 ### Blue Team
 
-* Полная карта: все 7 узлов, все порты/сервисы/CVE/файлы/процессы, веса,
-  статусы, restore.
-* `integrity`, `defense.trusted_networks`, `firewall_rules`.
-* Только `blue_directive`; поля `red_main` и `red_diversions` **отсутствуют**
-  в JSON. Это главная проверка на утечку скрытого контракта.
-* Логи: `Siem` + раскрытые (`revealed=true`) `Forensic`. Нераскрытые записи
-  `tcpdump` не попадают в проекцию. `RedConsole` не попадает.
-* Задания: только задания Blue.
+* Топология: все узлы карты, их порты, уязвимости, файлы, веса, критичность, OS,
+  health, restore, `firewall_rules`, `defense.trusted_networks`; `integrity`,
+  `integrity_ledger`, `incidents` — только Blue. Только `blue_directive`; поля
+  `red_main` и `red_diversions` **отсутствуют** в JSON. Это главная проверка на
+  утечку скрытого контракта.
+* **Standard fog (Stage 10, актуально на 0.5.0).** Для человека-Blue и для Blue AI
+  `view_for(Blue)` дополнительно маскирует истину: `NodeView.status == Compromised`
+  проецируется как `Online`, пока улики не подтвердили компрометацию
+  (`NodeBelief.is_confirmed()`); `processes` и `backdoors` до подтверждения пусты;
+  к узлу добавляется `belief`. В `GameView` попадают только не-redacted улики, а
+  строки логов, привязанные к redacted evidence, удаляются; `containment` есть
+  только в Standard. `evidence` пуст, если fog не Standard.
+* **Training.** Маскировки нет: человек-Blue видит полную истинную картину (как
+  в ранних этапах), `evidence` и `containment` в снимок не попадают. Blue AI при
+  `FogMode::Training` в соло-режиме за человека-Red получает открытую карту; при
+  включённом «Честном соло» (`Standard`) — ровно тот же отфильтрованный Blue-view,
+  что и человек, без доступа к `GameState` (§11.6).
+* Логи: `Siem` + раскрытые (`revealed=true`) `Forensic`, минус redacted-строки в
+  Standard fog. Нераскрытые записи `tcpdump` не попадают. `RedConsole` не попадает.
+* Задания: только задания Blue. `report` после матча строится для конкретного
+  зрителя (рейтинг оператора, все цели и единая хронология), до финиша — `None`.
+* Прочие поля договора сторон: `blueprint`, `opponent_profile` (только Solo),
+  `modifiers`, `hardcore`, `fog_mode`, `scenario_title`, `exfil_intel` (Red),
+  `containment` (Blue Standard) — см. §6 и §11.7.
 
 ### Прочие барьеры
 
@@ -211,8 +223,9 @@ red-vs-blue/
   отклоняются; данные не попадают в командную строку ОС. Это симулятор, а не
   инструмент реального пентеста.
 * **Tauri capabilities:** окно получает только `core:default`; плагины с
-  доступом к файлам/шеллу не подключены. Кастомные команды — узкий белый список
-  из трёх read/preview/reset операций.
+  доступом к файлам/шеллу не подключены. Кастомные команды — узкий явный
+  whitelist из 28 команд (§8), сериализующих только `GameView`/`ExecutionPlan`/
+  `CommandError`/`SessionInfo`/каталоги и принимающих команды через Rust-парсер.
 * **Никаких секретов в статическом фронтенде:** TS не хардкодит узлы, IP, цели
   или флаги сценария; примеры команд — только подсказки для ввода.
 
@@ -310,22 +323,43 @@ id/IP/hostname/PID/CVE/путей, допустимые IPv4 (без loopback/mu
 * **Trusted networks:** 10.20.0.0/16, 10.30.0.0/24, 198.51.100.0/24. IP Red —
   203.0.113.42 (документационный диапазон, вне доверенных сетей).
 
-Подробности правил и SLA — в [COMMAND_MODEL.md](COMMAND_MODEL.md).
+**Актуально (H4, 0.5.0):** Iron Harbor остаётся каноном кампании, бонуса и
+Полигона; в Solo и Host появился выбор карты из ещё трёх карт-данных
+(`scenarios/maps/change-window.json`, `quiet-thursday.json`, `honey-segments.json`),
+плюс архетип и seed. Каждая карта — собственный `ScenarioDefinition` с теми же
+инвариантами; топология по-прежнему 7 узлов/7 связей, длительность 600–780 с.
+Данные, механизмы и ограничения — §11.7 и [HORIZON-4.md](HORIZON-4.md).
+
+Подробности правил и SLA — в [COMMAND_MODEL.md](COMMAND_MODEL.md); для 23 утилит
+актуальный свод — [GAME-OVERVIEW.md](GAME-OVERVIEW.md) §6.
 
 ## 8. IPC и ошибки
 
-Четыре команды Tauri:
+**Актуально на 0.5.0.** В `generate_handler!` (`src-tauri/src/lib.rs`) зарегистрировано
+28 Tauri-команд. В Этапе 1 их было четыре (`get_game_view`, `preview_command`,
+`reset_game`, `get_command_catalog`) — этот исторический минимум вырос вместе с
+кампанией, Полигоном, сетью, H1–H4. Карта по назначению (сигнатуры и поля — в
+`src-tauri/src/commands.rs` и `src/lib/ipc.ts`):
 
-| Команда | Аргументы | Результат | Мутация |
-|---|---|---|---|
-| `get_game_view` | `team: Team` | `GameView` | нет |
-| `preview_command` | `team: Team, line: String` | `Ok(ExecutionPlan)` / `Err(CommandError)` | нет |
-| `reset_game` | `team: Team, difficulty: AiDifficulty` | `GameView` | заменяет матч на свежий Solo-матч |
-| `get_command_catalog` | — | `CommandCatalog` (read-only примеры для консоли) | нет |
+| Назначение | Команды |
+|---|---|
+| Solo, подготовка, окно | `start_solo`, `skip_preparation`, `get_session_info`, `reset_game`, `toggle_fullscreen`, `get_fullscreen`, `quit_app` |
+| Ход матча | `get_game_view`, `preview_command`, `submit_command`, `cancel_job`, `emergency_airgap`, `update_incident_status`, `get_command_catalog`, `get_tutorial_hint` |
+| Кампания и бонус | `get_campaign_catalog`, `start_campaign`, `get_bonus_catalog`, `start_bonus_mission` |
+| Полигон | `get_sandbox_presets`, `get_sandbox_catalog`, `start_sandbox`, `switch_sandbox_team`, `reset_sandbox` |
+| Сеть | `host_game`, `rematch_host`, `join_game`, `leave_game` |
+
+`start_solo` принимает сторону, сложность, необязательные режим тумана,
+`ScenarioBlueprint` и `hardcore`; `start_campaign`/`start_bonus_mission` — id
+сценария/миссии; `host_game` — сторону, `hardcore` и blueprint; `rematch_host`
+реванш в той же комнате без аргументов (только хост, §11.7). `cancel_job`,
+`emergency_airgap`, `update_incident_status` — игровые действия Blue; `submit_command`
+— единственный путь поставить команду в очередь. `get_game_view` — только чтение
+снимка на основе текущей сессии. Полная семантика ошибок и прав — ниже и в §9.
 
 `team` в JSON — `"red"`/`"blue"`; `difficulty` — `"intern"`,
-`"specialist"`, `"apt"`. `preview_command` — единственный путь к парсеру;
-клиент не может прислать AST или изменить `GameState` напрямую.
+`"specialist"`, `"apt"`. `preview_command` и `submit_command` передают только
+строку; клиент не может прислать AST или изменить `GameState` напрямую.
 
 `GameView.remaining_secs` — авторитетное оставшееся время, вычисленное Rust
 при создании снимка (`MatchClock::remaining_secs()`); `clock` содержит исходные
@@ -355,11 +389,16 @@ id/IP/hostname/PID/CVE/путей, допустимые IPv4 (без loopback/mu
 
 ## 9. Безопасность и угрозы (кратко)
 
-| Угроза | Мера (после Этапов 1–3) |
+| Угроза | Мера (базовая модель Этапов 1–3 + актуальные дополнения) |
 |---|---|
 | Клиент подделывает состояние/результат | Клиент не может писать `GameState`; только строка → серверный парсер/план |
 | Клиент вызывает чужую утилиту | `ToolId::team()` + проверка в `plan_parsed`; UI-фильтр не является защитой |
 | Blue узнаёт скрытую цель | `view_for(Blue)` не содержит `red_main`/`red_diversions`; тесты на JSON |
+| Blue видит истинную компрометацию в Standard fog | `node_view_for`: `Compromised` → `Online`, пустые `processes`/`backdoors` до подтверждения уликами; redacted evidence и связанные логи вырезаются (§5, §11.6) |
+| Blue AI в «Честном соло» читает скрытое | `BlueAi::triage` и `poll` получают только `view_for(Blue)` с `fog_mode=Standard`; `GameState` не передаётся |
+| Подмена/подделка истории матча через replay | replay v1 — только летопись видимых оператору событий, не ре-симуляция и не вход в движок; импорт валидируется (§11.7) |
+| Опасный импорт схем Полигона | `rvb-sandbox-scheme` v1: строгая валидация JSON/префикса и лимитов; импорт заменяет только черновик, «Мои схемы» не трогает (§11.7) |
+| Злоупотребление реваншем/параметрами PvP | параметры карты/архетипа/seed задаёт хост авторитетно, клиент их наследует; `rematch_host` доступен только хосту при подключённом клиенте и завершённом матче (§11.7) |
 | Red узнаёт сеть до разведки | `view_for(Red)` фильтрует узлы/порты/CVE/файлы по `KnowledgeBase`; ошибки не раскрывают существование |
 | Инъекция команд ОС | Нет запуска shell; операторы вне кавычек запрещены; AST типизирован |
 | Утечка через `GameState` | Tauri-команды сериализуют только `GameView`/`ExecutionPlan`/`CommandError` |
@@ -369,7 +408,7 @@ id/IP/hostname/PID/CVE/путей, допустимые IPv4 (без loopback/mu
 | Клиент запрашивает чужую проекцию по сети | `ClientSession` привязан к назначенной стороне; чужой `GameView` не отправляется; `team_mismatch` |
 | Клиент подменяет сторону в команде | host проверяет `team` по привязке соединения до вызова движка; Tauri проверяет свою сторону сессии |
 | Клиент шлёт произвольное состояние/план | по сети принимаются только строки `preview/submit`; план строит хост; состояние не принимается |
-| Читер-хост в P2P | host authority — доверенная сторона; это LAN/P2P-режим без anti-cheat для самого хоста |
+| Читер-хост в P2P | host authority — доверенная сторона; это LAN/P2P-режим без anti-cheat для самого хоста (актуально: 1×1, без spectator/reconnect/чата, §11.8) |
 | Утечка через ИИ | `RedAi`/`BlueAi` получают только `&GameView` своей стороны и приватную память; `GameState` им недоступен |
 
 **Актуальная авторизация в Tauri.** После Этапа 2 Tauri-команды больше не дают
@@ -382,10 +421,18 @@ HostSession проверяет `team` каждого WS-запроса по пр
 
 Ограничения: это **учебный симулятор**, не средство реального пентеста; сеть
 работает по `ws://` на localhost/LAN без TLS и аккаунтов; хост в P2P доверенный.
+Актуальные границы доверия для H1–H4 (локальные данные воронки/курса, файловый
+replay, импорт схем, Blue AI только по уликам) собраны в §11.8.
 Локальный пользователь, управляющий собственным процессом, всё ещё может
 отлаживать свой экземпляр; защита от него не является целью учебной игры.
 
-## 10. Runtime, ИИ, сеть и рабочий стол (Этапы 2–3)
+## 10. Runtime, ИИ, сеть и рабочий стол (Этапы 2–24) — историческая хронология
+
+> **Как читать §10.** Подразделы от `rvb-live::MatchEngine` до `Stage 7` — базовая
+> runtime-картина Этапов 2–3; далее идут датированные отчёты `Stage 8` … `Stage 24`.
+> Их числа, имена модулей и утверждения — на дату этапа; позже они могли измениться.
+> Актуальное состояние и продолжение (Stage 25–27, H0–H4, границы, тесты,
+> артефакты) — в §11. История этапов также сохранена в [STAGE-N.md](STAGE-1.md).
 
 ### `rvb-live::MatchEngine`
 
@@ -1219,3 +1266,93 @@ match_id + сторона (до 8 последних областей); новы
   logo PNG 50.75 KB; text<10px=0 (626). Exe 22 943 232 B, 21.12.2026 22:30:55,
   SHA-256 87007E2B455ACEA0010973A29308039A979343849B49F4E9CE489475C945C303;
   runtime copy matches; smoke PASS; 32 md files (README + 31 in docs/). See [STAGE-24.md](STAGE-24.md).
+
+---
+
+## 11. Актуальная архитектура 0.5.0: Stage 25–27 и горизонты H0–H4
+
+Разделы 1–9 описывают фундамент игры и дополнены пометками «Актуально»; раздел 10 — хронология Stage 2–24 с числами на дату каждого этапа. Здесь собрано то, что появилось после неё и определяет сегодняшнее устройство: Stage 25–27 (Хардкор, масштаб интерфейса, сетка окон) и горизонты H0–H4 (версии 0.1.4 → 0.5.0). Для каждой части указаны модули, точки входа, инварианты и то, что она **не** делает.
+
+### 11.1. Stage 25–27: Хардкор, масштаб UI, окна и IP-рандомизация
+
+- **Хардкор / Bare Terminal.** Флаг <code>hardcore</code> хранится в состоянии матча и передаётся в <code>start_solo</code> / <code>host_game</code>; клиент наследует флаг комнаты. В Hardcore UI скрывает Конструктор, наставника и подсказки (backend отдаёт <code>tutorial_hint = None</code>), <code>FirstMatchChecklist</code>, Дебютную смену, карточки первого контакта и автозаполнение Заметок из exfil. Остаются терминал xterm.js, карта, SIEM, цели/брифинг, пустой блокнот, Result/Post-Mortem с плашкой «ПРОЙДЕНО В РЕЖИМЕ ХАРДКОР» и **F1 «Устав · Глоссарий · Метрики»**. Это режим интерфейса, а не отдельный движок: механика, ИИ и баланс те же. Хардкор доступен в Solo и Host/Join, не в кампании и не в Полигоне.
+- **Масштаб интерфейса 100/115/130%.** Корневой контейнер <code>#root</code> получает CSS <code>zoom: var(--rvb-ui-scale, 1)</code>; переменная выставляется из <code>rvb.uiScale.v1</code>. Чтобы координаты совпадали с визуальными, <code>WindowManager</code> делит дельту указателя на масштаб. <code>CommandBuilder</code> с Этапа 27 рендерится порталом внутрь <code>#root</code>, поэтому наследует zoom (раньше портал в <code>document.body</code> выпадал из масштабируемого контейнера). Высоты лобби/билдера/результата считаются от контейнера, а не от окна; закреплённый подвал лобби (<code>.lobby-footer</code>, <code>data-lobby-footer</code>) остаётся доступным на 768 и 720 px. Геометрия custom-окон сохраняется при смене масштаба (Stage 26), а не пересчитывается случайно.
+- **Сетка 2×2 и <code>rvb.layout.v2</code>.** Формат хранит <code>{version:3, layoutMode:'grid'|'custom', windows, activeWindow}</code>. Сетка строится из размеров рабочей области: <code>leftW=⌊W/2⌋</code>, <code>rightW=W−leftW</code>, <code>topH=⌊H/2⌋</code>, <code>bottomH=H−topH</code>; квадранты — Терминал (слева сверху), Карта (справа сверху), Конструктор (слева снизу), SIEM (справа снизу). <code>isCanonicalTiling</code> отличает каноническую сетку от custom: пока раскладка каноническая, она пересчитывается при resize и смене масштаба; custom-раскладка не трогается. В Хардкоре Конструктор скрыт, поэтому раскладка становится custom. Старая v2-сетка (760/911 с полями 12 px) один раз мигрирует в <code>grid</code>. Кнопка сброса раскладки возвращает <code>grid</code>. Сетка — про геометрию, а не про логику матча.
+- **IP-рандомизация (Stage 26).** <code>ScenarioDefinition::randomize_node_ips(seed)</code> меняет только последний октет адреса (сдвиг +0…9; при коллизии — перебор до +19), сохраняет подсеть /24 и переписывает старые IP в текстах брифинга, целей, файлов и заметок. Production-сессия создаётся через <code>AppState::new_randomized()</code>; канонические адреса остаются у <code>AppState::new()</code> и в тестах. В Solo с чертежом раскладка выводится из <code>blueprint.seed</code> детерминированно; в Host чертёж компилируется без случайной подмены IP, иначе используется builtin + randomize. Это разнообразие раскладки, не средство безопасности.
+
+### 11.2. H0 (0.1.4): firstVisit, доступность, автоматизация релиза
+
+- **firstVisit.** В <code>LobbyModal.tsx</code> первый вход определяется по <code>campaignCompleted.length === 0</code>: пустой профиль или профиль только с бонусом открывает вкладку «Кампания» с R1 первой; после первой завершённой миссии кампании порядок вкладок обычный. Бонусные миссии не считаются прогрессом базовой кампании. Вкладка/порядок отмечены <code>data-lobby-default-tab</code> и <code>data-lobby-tier</code>; переключатели Хардкора и вкладки после первой смены помечены как «После первой смены», но остаются доступны.
+- **Доступность.** <code>src/lib/useFocusTrap.ts</code> удерживает фокус внутри открытого оверлея, обрабатывает Esc и возвращает фокус. Сейчас ловушка подключена в шести местах: <code>LobbyModal</code>, <code>PreparationOverlay</code>, <code>ResultOverlay</code> (общий контур с <code>PostMortem</code>), <code>CommandBuilder</code>, <code>FieldManual</code> (H1) и <code>ExerciseDebrief</code> (H2); у контейнеров <code>role="dialog"</code> и <code>aria-modal="true"</code>. В <code>SiemLogsWindow</code> <code>aria-live</code> снят с быстрой ленты; важные критические алерты идут в отдельный <code>role="alert" aria-live="assertive"</code> регион. Клавиша **P** при фокусе на ленте (вне xterm и полей ввода) включает/снимает автопаузу; у кнопки <code>aria-pressed</code>. Автопауза также срабатывает при наведении/фокусе. В <code>index.css</code> добавлены правила <code>:focus-visible</code>. Исторический отчёт H0 говорит о пяти диалогах — это счёт на момент H0; после H1/H2 их шесть.
+- **Автоматизация релиза.** <code>scripts/verify-release.mjs</code> (<code>npm run release:verify</code>) — сквозная проверка артефактов, <code>scripts/verify-build-repro.ps1</code> (<code>release:repro</code>) — повторная сборка dist + exe и сравнение байтов, <code>docs/RELEASE-CHECKLIST.md</code> — порядок выпуска. Замер воспроизводимости H0 относится к 0.1.4; <code>/Brepro</code> закреплён в <code>.cargo/config.toml</code>, NSIS-установщик байт-в-байт не воспроизводим (в него впечатывается время). Для 0.5.0 повторный замер не проводился, установщик не подписан.
+
+### 11.3. H1 (0.2.0): Дебютная смена, полевой устав, воронка
+
+Изменения H1 — фронтенд (React/TS), скрипты и документация; игровое ядро Rust, сценарии, ИИ и баланс не менялись. Это важно для чтения тестов: <code>cargo test</code> той поры — регрессия, а не новые Rust-тесты.
+
+- **<code>src/lib/debut.ts</code>** — модель Дебютной смены. <code>DebutCode = 'R1' | 'B1'</code>, пять шагов (<code>DEBUT_STEP_LABELS</code>/<code>DEBUT_STEP_SHORT</code>/<code>DEBUT_STEP_HINT</code>): «Прочитай задачу → Собери команду → Проверь прогноз → Запусти → Прочитай результат». Состояние — <code>rvb.debut.v1</code> (<code>Record&lt;DebutCode, {skipped, completed, step}&gt;</code>); фундамент — <code>readDebutBook/readDebutProgress/saveDebutStep/skipDebut/completeDebut/resetDebutBook/debutCodeFor/debutActiveFor</code>. Смена активна только в кампанийных R1/B1 обычного режима (не в Хардкоре, Solo, Полигоне и бонусе); «Пропустить смену» действует навсегда для этой ветки. Компонент <code>DebutShift.tsx</code> показывает один активный шаг из 2–3 строк и связан с подготовкой, Конструктором (<code>rvb:debut-builder</code>), предпросмотром, терминалом и разбором.
+- **<code>src/lib/glossary.ts</code>** — словарь из семи терминов: <code>false-positive</code>, <code>evidence</code>, <code>containment</code>, <code>ledger</code>, <code>spoof</code>, <code>restore</code>, <code>sla</code>; <code>GLOSSARY</code>, <code>glossaryTerm</code>, <code>GLOSSARY_SEEN_KEY = 'rvb.glossary.seen.v1'</code>. <code>FieldManual.tsx</code> — оверлей F1 «Устав · Глоссарий · Метрики» (доступен из лобби, подготовки, матча, Result и Post-Mortem, в Хардкоре тоже). <code>FirstContactHost</code> — неблокирующая карточка первого контакта: один показ на термин в профиль; она не влияет на игровую логику, не блокирует ввод и полностью отключена в Хардкоре. Контекстные «?» (<code>TermHint</code>) открывают нужную статью глоссария из подсказок и разбора.
+- **<code>src/lib/funnel.ts</code>** — локальная воронка. <code>rvb.funnel.v1</code> в localStorage (до 4000 событий, старые отбрасываются), идентификатор сессии <code>rvb.funnel.session.v1</code> в sessionStorage; <code>FUNNEL_VERSION</code> отражает версию сборки. <code>FunnelEvent {event, ts, sessionId, version, matchId?, code?, team?, step?, label?, ms?, meta?}</code>; 21 тип события, среди них <code>lobby_seen</code>, <code>mission_started</code>, <code>prep_skipped</code>, <code>command_rejected</code>, <code>first_command_accepted</code>, <code>first_success</code>, <code>first_goal_done</code>, <code>result_seen</code>, <code>postmortem_read</code>, <code>hints_shown/closed</code>, события дебюта, упражнений, <code>metrics_opened</code>, <code>funnel_exported</code>, <code>session_end</code>. <code>track()</code> не бросает исключений; <code>clearFunnel()</code> очищает журнал; <code>FunnelTracker.tsx</code> подписан на события и пишет их. Экран «Метрики» в F1 показывает медианы, завершение, подсказки, «до/после» и журнал миссий, умеет экспорт JSON/CSV и сброс. Данные не уходят наружу. Это инструмент наблюдения, а не телеметрия с сервером.
+- **Иерархия входа.** После первой смены (по <code>campaignCompleted.length</code>) вкладки упорядочиваются по сценарию «Кампания/Соло — первыми», остальные — после; ничего не запирается. <code>data-lobby-tier</code> и подписи «После первой смены» — часть контракта UI-тестов.
+
+### 11.4. H2 (0.3.0): Полигон как тренажёр
+
+- **Rust.** В <code>SandboxConfig</code> добавлено <code>#[serde(default)] pub injects: Vec&lt;ScheduledContractorScan&gt;</code>. Валидатор: не больше 8 инъектов, <code>ip</code> непустой, <code>target_node</code> существует в сети, <code>duration_sec != 0</code>, <code>start_sec</code> меньше длительности Полигона. <code>compile_sandbox</code> передаёт инъекты в <code>ScenarioDefinition</code>; существующий <code>emit_scheduled_injects</code> для Standard-тумана даёт INFO-анонс контракта в начале смены, WARN-скан за 6–30 с, улику <code>contractor_scan</code>, инцидент <code>is_contractor=true</code>, а бан подрядчика — self-inflicted SLA +15. Старые конфиги без поля загружаются; пресеты Полигона не изменились. Новый Rust-тест <code>model::sandbox::tests::contract_injects_compile_and_old_configs_still_load</code> покрывает обратную совместимость, сборку инъекта и ошибку несуществующего узла.
+- **Данные упражнений.** <code>src/lib/sandboxExercises.ts</code> — декларативные <code>EXERCISES</code> (5), учебная сеть из трёх узлов (gateway → web-public → db-internal), чистые функции вердикта <code>evaluate(blue, red)</code>, журнал <code>rvb.exercises.v1</code>, сводка, CSV/JSON-экспорт и форматирование времени. ID: <code>evidence-first</code>, <code>spoof-false-trail</code>, <code>quiet-session</code>, <code>contractor-false-positive</code>, <code>persistence-clean-restore</code>. Все упражнения — за Blue, в учебной сети, Standard, с выключенным ИИ и полным набором 23 утилит. Вердикт живёт в TypeScript; отдельного Rust-раннера упражнений нет.
+- **Раннер.** <code>src/store/exerciseStore.ts</code> — zustand-стор: запускает песочницу обычным <code>startSandbox(config, 'blue')</code>, от имени движка поочерёдно подаёт вводные Red через <code>ipc.submitCommand('red', …)</code>, ждёт завершения задач Red и опрашивает проекции обеих сторон каждые 220 мс, затем фиксирует вердикт и попытку. <code>restart/retry/next/revealHint/exitExercise</code>; гонки защищены <code>runToken</code> и сверкой <code>match_id</code>. Ошибка запуска вводной показывается как «Упражнение не запустилось» и в журнал попыток не попадает. Это сценарий, управляемый фронтендом, а не второй ИИ.
+- **UI.** <code>ExercisePanel.tsx</code> — блок в лобби; <code>ExerciseHud.tsx</code> — полоса в матче (шаг, прогресс, 3 прогрессивные подсказки); <code>ExerciseDebrief.tsx</code> — модалка разбора с focus-trap и Esc; <code>SandboxBar.tsx</code> блокирует переключение стороны на время упражнения. В <code>SandboxPanel.tsx</code> — экспорт/импорт журнала и схем. В воронку добавлены <code>exercise_started</code>, <code>exercise_completed</code>, <code>exercise_failed</code> (meta с id, <code>ms</code>, причиной, числом подсказок, <code>mode:"scripted"</code>).
+
+### 11.5. H3 (0.4.0): кампания как курс и Post-Mortem 2.0
+
+- **<code>src/lib/course.ts</code>** — чистый слой курса без изменений движка. <code>COURSE_ROUTE</code> задаёт рекомендуемый порядок R1 → B1 → R2 → B2 → R3 → B3 → R4 → B4 → R5 → B5 → R6 → B6; маршрут — рекомендация, миссии не запираются. <code>COURSE_KEY = 'rvb.course.v1'</code>, <code>COURSE_VERSION = 1</code>; <code>CourseBook {version, attempts, bests}</code>, где <code>CampaignAttempt</code> хранит matchId, scenarioId, код, ветку, название, время, исход, <code>mastered</code>, оценку, счёт, длительность, пик шума (или <code>null</code>), победителя и причину; <code>CourseBest</code> — лучший результат по миссии и число попыток. <code>recordCampaignAttempt(view)</code> вызывается из стора по завершении кампанийной миссии. <code>isBetterAttempt</code> сравнивает: освоение → оценка/счёт → меньше времени → меньше шума. <code>previousAttempt</code> — самая свежая предыдущая попытка той же миссии; <code>nextCourseStep</code> — следующий шаг маршрута после текущего; <code>courseProgress</code> — «освоено N из 12» по <code>bests</code>.
+- **UI курса.** Полоса маршрута и бейдж ветки в лобби, «Следующий шаг курса» после победы и поражения, кнопка перехода к миссии. <code>PostMortem.tsx</code> дополнен блоком «Попытка в маршруте»: номер/дата, оценка и счёт, сравнение с предыдущей попыткой (<code>previousAttempt</code>), дельты «текущее минус предыдущее» (<code>signedNumber</code>/<code>signedSeconds</code>), отметка нового рекорда и ссылка Blue-игрока на подходящее упражнение (<code>exerciseForAttempt(team, won, reason)</code>). Три момента и урок зависят от стороны и исхода, но не анализируют конкретные действия глубже прежнего генератора ключевых моментов. <code>courseBookToCsv/ToJson</code> — чистые функции для будущего экспорта; **отдельного экрана метрик курса, кнопки экспорта курса и события «использован следующий шаг» в UI/воронке нет**.
+- **Что не изменилось.** Лучшие результаты принадлежат профилю (localStorage), без облака и рейтинга. H1-метрики не учитывают события курса. Сравнение — только с последней предыдущей попыткой той же миссии, не со средним/рекордом; у Blue-миссий нет шума Red, поэтому дельта шума пустая. <code>rop</code> из плана H3 в проекте не определён и не реализован; это открытый пункт, а не «сделано».
+
+### 11.6. H3 (0.4.0): честное соло и изменения ИИ
+
+- **Где включается.** В Solo за Red (человек-атакующий против Blue AI) есть opt-in переключатель «Честное соло: Blue AI играет по уликам (Standard)». По умолчанию Blue AI в Solo-Red остаётся в Training (открытая карта). В Multiplayer туман всегда Standard для Blue; Blue AI в PvP не участвует. Выбор явно подписан в лобби, в подготовке и в отчёте.
+- **<code>run_ai()</code> (<code>crates/rvb-live/src/engine.rs</code>).** Перед <code>poll()</code> для Blue AI берётся <code>view = state.view_for(team)</code> и вызывается <code>triage(&amp;view)</code>. Если триаж вернул <code>Some((id, IncidentStatus::FalsePositive))</code>, движок применяет <code>update_incident_status(Team::Blue, id, FalsePositive)</code> — тот же путь, что и кнопка «Ложное срабатывание» у человека, — затем перечитывает <code>view_for(team)</code> и только после этого выбирает команду (<code>Blueprint</code>/<code>poll</code>/<code>submit_command</code>). Red AI работает по своей проекции. В Standard-тумане Blue-проекция не содержит скрытых данных Red, поэтому «честность» обеспечивается существующей фильтрацией <code>view_for</code>, а не отдельной копией мира.
+- **<code>BlueAi::triage</code> (<code>crates/rvb-live/src/ai.rs</code>).** Рассматривает инциденты в статусах New/Investigating, у которых в <code>view.evidence</code> есть улики. Закрывает как FP в двух доказанных случаях: (1) все улики — <code>ContractorScan</code> и <code>incident.is_contractor</code>; (2) среди улик есть <code>CounterProof</code>. Обработанные id хранятся в <code>triaged_incidents</code>. Реальные атаки и инциденты без улик не трогает. Это не новая модель и не переработка приоритизации угроз: остальной выбор команд — прежние профили paranoia/весов, порог входа и тактики. Триаж работает в обоих туманах, но только по тому, что представление Blue доказывает ложным.
+- **Red AI и <code>sqlmap</code>.** <code>RedAi</code> помнит <code>sqlmap_probed</code> (узлы, где проба уже сделана). Проба доступна только при <code>tool_weight(profile, 'sqlmap') &gt;= 20</code> (у Intern её нет), для известного узла с открытым TCP-портом http/https. Уровень: 3 при <code>noise_tolerance &gt;= 70</code>, 2 при <code>&gt;= 35</code>, иначе 1; команда <code>sqlmap -u &lt;scheme&gt;://&lt;authority&gt;/ --level &lt;N&gt; --risk 1</code> проходит обычные <code>plan_command</code> и парсер. Перед готовностью <code>Check::Scan</code> помечает узел, поэтому проба делается один раз на узел за матч. <code>sqlmap</code> в движке — логирующая разведка без выдачи доступа; новых тактик и перестановки шагов Red AI не получил.
+- **Честные границы.** Blue AI — скриптовый защитник, а не человек; длинного живого матча «человек против Standard Blue AI на всех профилях» не проводилось. Triage закрывает только контрактный скан и CounterProof; приоритизация настоящих угроз по severity не менялась. В Training Blue AI по-прежнему видит открытую карту — это явно названо в лобби. «ROP» остаётся нереализованным и неопределённым в проекте.
+### 11.7. H4 (0.5.0): карты как данные, PvP 2.0, реванш, replay, обмен схемами
+
+- **Три карты-данных + канон.** <code>scenarios/iron-harbor.json</code> остаётся каноном кампании, бонуса и Полигона. <code>scenarios/maps/change-window.json</code> («Окно изменений», 600 с, два окна подрядчика: <code>198.51.100.23 → web-public</code> на 12–36 с и <code>198.51.100.41 → mail-relay</code> на 75–95 с), <code>quiet-thursday.json</code> («Тихий четверг», 780 с, тише фон, <code>lure-portal</code> 10.0.1.25 с приманкой 8080, без <code>mail-relay</code>) и <code>honey-segments.json</code> («Сегментация с ловушками», 780 с, <code>finance-portal</code> 10.0.1.30 и <code>decoy-db</code> 10.0.2.50, приманки 80/5432, без <code>mail-relay</code> и <code>dc-01</code>). Файлы собираются <code>scripts/author-h4-maps.mjs</code> из канона, вшиваются в exe через <code>include_str!</code> и валидируются Rust-тестами (<code>h4_maps_tests</code>, <code>rvb-live/tests/h4_maps.rs</code>). Каждая карта сохраняет 7 узлов, сумму весов целостности 100 и ровно две ложные цели Red; меняются топология, приманки, шум и расписание. Новых команд и новых механик карты не вводят.
+- **Загрузка и приманки.** <code>ScenarioDefinition::from_map(slug)</code> отдаёт карту-данные; канон <code>iron-harbor</code> в <code>MAP_CATALOG</code> (три неканонические карты) не входит. Необязательное поле JSON <code>honeypots</code> — список <code>ScheduledHoneypot {node, port, fake_service}</code>; оно попадает в <code>GameState.seeded_honeypots</code> и разворачивается в <code>MatchEngine::new</code> как стартовые приманки (касание порта даёт Critical-улику). <code>sandbox.rs</code> стартовые приманки не использует (пустой список), поэтому H2-пресеты не изменились. <code>MAP_CATALOG</code> в Rust и <code>ROOM_MAPS</code> в TS дублируют метаданные (slug, название, подсказка); авторитетны JSON и Rust-валидация. Новая карта требует пересборки exe — внешнего редактора карт нет.
+- **<code>ScenarioBlueprint</code>.** <code>{archetype, seed, map: Option&lt;String&gt;}</code>. <code>map: None</code>, <code>""</code>, <code>"iron-harbor"</code>, <code>"harbor"</code> — канонический путь со старыми id/заголовками; старые конфиги без <code>map</code> загружаются. Для неканонической карты <code>from_map(slug)</code> отдаёт данные, затем накладывается архетип. В Solo и Host выбор состоит из карты, seed и либо «Канон» без модификаторов, либо одного из четырёх архетипов: <b>Периметр</b> (базовые модификаторы; на Iron Harbor инъекция заменяется окном подрядчика, сдвинутым сидом, а на картах-данных их инъекции остаются без изменений), <b>Ночная смена</b> (задержка телеметрии 1200–3200 мс, фон вдвое, плановый скан), <b>Старый бэкап</b> (задержка 0–800 мс, restore 60–90 с, data loss SLA 5–15, <code>require_live_backup</code>, скан), <b>День подрядчика</b> (задержка 0–500 мс, дополнительный скан <code>198.51.100.40–90</code> по <code>web-public</code>/<code>mail-relay</code> на 180–340 с). Одинаковые карта + архетип + seed дают одинаковый сценарий; blueprint не генерирует новую топологию и не заменяет ручной баланс кампании.
+- **Соло и Host.** <code>start_solo(team, difficulty, fogMode?, blueprint?, hardcore)</code> и <code>host_game(team, hardcore, blueprint?)</code>. В Solo карта, архетип и seed — часть «Дополнительных параметров смены»; выбор карты не сбрасывает архетип и seed; «Канон + iron-harbor» остаётся прежним путём (<code>blueprint = null</code>). В Host: <code>#host-blueprint-map</code>, <code>#host-blueprint-archetype</code>, <code>#host-blueprint-seed</code>, экран ожидания показывает «карта · архетип · seed». Backend при переданном чертеже компилирует его (<code>bp.compile()</code>, без случайной подмены IP), иначе берёт builtin + <code>randomize_node_ips</code>; состояние создаётся как <code>GameMode::Multiplayer { host_team }</code>, <code>fog_mode = Standard</code>, <code>phase = Lobby</code>. <code>HostSession::start_with_scenario</code> сохраняет сценарий для реванша. У Host нет выбора сложности ИИ: оба игрока — люди, клиент получает противоположную сторону (<code>client_team = opponent(host_team)</code>): при хосте Red клиент — Blue, при хосте Blue клиент — Red.
+- **Что наследует клиент.** <code>LobbyInfo</code> (хост и клиент) и <code>LobbyState</code> (wire) получили <code>blueprint: Option&lt;BlueprintInfo&gt;</code> и <code>scenario_title: Option&lt;String&gt;</code>; <code>ClientShared</code> обновляет их из лобби и каждого снимка (<code>view.blueprint</code>, <code>view.scenario_title</code>). В <code>SessionInfo</code> клиента — те же поля. Заголовок и карта видны на подготовке клиента, в <code>GameView.blueprint</code>, на результате (<code>data-room-params</code>) и в replay. PvP всегда Standard: Blue-сторона получает туман и не знает скрытых данных; движок авторитетен на хосте, команды клиента исполняются там же. В проверенном сценарии Red-хост в начале знает только <code>gateway</code>, Blue-клиент видит свою топологию (7 узлов, включая <code>lure-portal</code>); скрытая Blue-команда и правило фаервола не попадают в Red-вид хоста, поэтому его replay их не содержит. Ограничения: 1×1, один клиент на комнату, WebSocket в локальной сети/localhost; нет spectator, переподключения и чата; после отключения клиента комната закрывается (<code>ROOM_CLOSED</code>).
+- **Реванш в той же комнате.** <code>HostSession::rematch()</code> (<code>crates/rvb-net/src/host.rs</code>) доступен только хосту и только если <code>state.connected &amp;&amp; client_team.is_some()</code> и матч завершён; иначе — понятные ошибки («Реванш недоступен: соперник не подключён к комнате.» / «Реванш доступен только после завершения матча.»). Он берёт клон сценария, базовый id, туман, hardcore и сторону хоста, увеличивает <code>rematch_seq</code>, формирует новый <code>match_id</code> <code>&lt;base&gt;-rematch-&lt;n&gt;</code>, создаёт новый <code>GameState</code>/<code>MatchEngine</code>, сохраняет настройки и снова стартует матч в тех же комнате, коде, адресе и seed. Клиент остаётся подключён и получает свежие снимки; кнопки реванша у него нет. UI-обёртка <code>gameStore.rematch()</code> для Solo повторяет те же условия (тот же чертёж/seed), для кампании и бонуса запускает миссию заново (новый IP seed), а в PvP вызывает <code>rematch_host</code> только при активной комнате и завершённом матче; иначе создаёт новую комнату. Реванш не меняет карту/архетип/seed и не пересобирает комнату.
+- **Replay.** <code>src/lib/replay.ts</code> — формат <code>rvb-replay</code> v1: <code>{format, version, exportedAt, matchId, scenarioTitle, winner, …, events[]}</code>; события трёх видов — <code>command</code>, <code>log</code>, <code>result</code>; <code>buildReplay(view, exportedAt)</code> собирает летопись из <b>видимой оператору</b> проекции, <code>replayToText</code>/<code>parseReplay</code>/<code>replayEventsUpTo</code> — сериализация, разбор и выборка по времени. Лимиты: 5000 событий и 400 000 символов. <code>ReplayModal.tsx</code> в Post-Mortem показывает таймлайн, play/pause, «В начало», экспорт/импорт файла <code>rvb-replay-&lt;match&gt;.json</code>; шаг шкалы 100 мс, обратной перемотки и изменения состояния матча нет. Это <b>не</b> ре-симуляция и не серверный/зрительский replay: импорт только проигрывает записанные события, не запускает движок; ambient-логи в ленту не входят. У Red-хоста в файле нет скрытых Blue-событий.
+- **Обмен схемами Полигона.** <code>src/lib/sandboxExchange.ts</code>: формат <code>rvb-sandbox-scheme</code> v1 в JSON или компактный код <code>RVB-SBX1:&lt;base64&gt;</code>; лимиты 32 000 символов JSON, 48 000 кода, 64 КБ файла; <code>validateSandboxConfig</code>, <code>encodeSandboxScheme</code>, <code>encodeSandboxSchemeCode</code>, <code>decodeSandboxScheme</code>. UI — в <code>SandboxPanel.tsx</code>: экспорт в файл/буфер, импорт файла или кода. Импорт заменяет только черновик и <b>не трогает «Мои схемы»</b>; чужой код/формат отклоняется с понятной ошибкой; без сервера, мастерской и рейтингов. Структурная проверка не заменяет семантическую валидацию движком при запуске.
+
+### 11.8. Границы доверия, риски и сознательные компромиссы
+
+1. **Сеть — доверенная LAN.** <code>ws://</code> без TLS, аккаунтов, серверной аутентификации и античита. Хост авторитетен и рассылает team-filtered проекции; клиент не получает чужие команды и скрытые данные, но от подмены хоста, перехвата и DDoS защита не строится. Интернет-матчмейкинга, рейтингов, зрителя и переподключения нет. При разрыве соединения клиентом комната закрывается. Всё это игровая демонстрация, а не защищённый сервис.
+2. **Туман — фильтр представления, а не шифрование.** <code>GameState::view_for(team)</code> удаляет скрытые процессы, backdoors, не-<code>confirmed</code> belief и <code>redacted</code>-улики; Blue AI в честном соло получает только эту проекцию. Скрытые данные всё равно существуют в авторитетном состоянии хоста/ядра и в памяти процесса: локальный игрок с отладчиком может их прочитать. «Честность» — про интерфейс и поведение AI, не про криптографическую защиту.
+3. **Хардкор — не безопасность и не сложность «по цифрам».** Он скрывает подсказки и Конструктор, но оставляет F1 и полную механику; его можно включить/выключить в Solo/Host. Реванш сохраняет флаг. Это осознанный режим для опытных, а не отдельный рейтинговый класс.
+4. **IP-рандомизация — разнообразие, не анонимность.** Меняется последний октет в пределах /24; канонические адреса остаются в тестах, брифинг/цели/файлы переписываются. Она не скрывает топологию от Blue-тумана и не является средством безопасности.
+5. **Данные с диска — недоверенные.** Импортируемые replay и схемы проходят парсер и проверки формата/лимитов; replay только воспроизводит записанные события, схема лишь заполняет черновик и валидируется движком при запуске. local storage (курс, упражнения, воронка, дебют) — локальные данные профиля, их можно очистить/подменить; на результат матча они не влияют. Воронка пишется только локально и наружу не отправляется.
+6. **Дублирование метаданных карт** в Rust и TS (<code>MAP_CATALOG</code>/<code>ROOM_MAPS</code>) — источник риска расхождения; авторитетны JSON и Rust-валидация. Новая карта — пересборка exe. Дизайн-ограничения и живые пробелы собраны в §11.9 и [HORIZON-4.md](HORIZON-4.md) §9.
+
+### 11.9. Проверки, сборка, артефакты и технический долг
+
+Числа ниже — из отчётов релиза 0.5.0 (<code>reports/h4/</code>, <code>release/README.txt</code>); при обновлении документации тесты не перезапускались.
+
+| Проверка | Команда (release-exe, если не сказано иное) | Результат 0.5.0 |
+|---|---|---|
+| Rust workspace | <code>cargo test --workspace --locked</code> | 399/399, 48 наборов |
+| H4 unit | <code>npm run test:h4</code> | 60/60 |
+| H4 сквозной CDP | <code>npm run verify:h4</code> | 71/71, 0 JS-исключений |
+| Курс H3 | <code>npm run test:course</code> | 39/39 |
+| Регрессии H1/H2/H3 | <code>verify:h1</code> / <code>verify:h2</code> / <code>verify:h3</code> | 141/141, 83/83, 77/77 |
+| Режимы H1 | <code>verify:h1:skip</code> / <code>verify:h1:hardcore</code> | 9/9, 11/11 |
+| Доступность | <code>npm run verify:a11y</code> | 24/24 |
+| Хардкор | <code>npm run verify:hardcore</code> | 21/21 |
+| Сеть | <code>npm run smoke:network</code> | 24 шага, PASS |
+| Релиз | <code>npm run release:verify</code> | 39/39 |
+
+- **Сборка.** Vite в 0.5.0: 88 модулей, eager JS 534,44 КБ (gzip 146,45 КБ), CSS 73,74 КБ (gzip 14,68 КБ); exe собран <code>npx tauri build</code> (release, NSIS, opt-level=s, thin LTO, strip, panic=abort). Артефакты в <code>release/</code>: <code>RVB-Console_0.5.0_x64-setup.exe</code> — 4 041 728 Б, SHA-256 <code>57EB8907AA1F8A890FDA0CB91511969D035FDCE81C7259C22ED700FC756DA2DE</code>; <code>rvb-desktop.exe</code> (portable) — 6 645 248 Б, SHA-256 <code>99AA1020B6C5DB38D2DAAFF18A37E925C5B976414EAA5A781A553EE8CC95FD5E</code>; <code>SHA256SUMS.txt</code>, <code>README.txt</code>. Portable и установленная копия различаются 3-байтным маркером bundle type Tauri, поэтому SHA разные.
+- **Воспроизводимость.** <code>release:repro</code> дважды собирает dist и exe и сравнивает байты; <code>/Brepro</code> закреплён. Повторный замер для 0.5.0 не проводился (в отчётах H2/H3 фигурируют 0.1.4 и 0.2.0); NSIS-установщик не байт-воспроизводим (в него впечатывается время) и не подписан. Для 0.5.0 зафиксированы SHA конкретных файлов, а не гарантия совпадения будущих пересборок.
+- **Что осталось незакрытым (технический долг).** ROP не определён и не реализован; нет отдельного экрана метрик курса, кнопки экспорта курса и события «использован следующий шаг»; triage Blue AI закрывает только два доказанных случая FP; Red AI <code>sqlmap</code> — одна проба на узел; тренажёр покрывает 5 из 7 терминов устава (нет air-gap/restore, pivot через DMZ и устаревшего документа); в тренажёре нет отдельных unit-тестов вердиктов и E1-ветка «слепой restore → fail» не прогнана отдельным автопрогоном; replay — летопись, а не ре-симуляция; обмен схемами только локальный; live usability-замеры H0–H4 не проводились. Полный список границ — в [GAME-OVERVIEW.md](GAME-OVERVIEW.md) §11 и §16, [HORIZON-4.md](HORIZON-4.md) §9, [HORIZON-3.md](HORIZON-3.md) §7, [HORIZON-2.md](HORIZON-2.md) §7, [HORIZON-1.md](HORIZON-1.md) §10, [HORIZON-0.md](HORIZON-0.md) «Осознанные ограничения».
+- **Код и данные 0.5.0: краткая карта для изменений.** Rust: <code>crates/rvb-core</code> (модель, сценарии/карты, blueprint, sandbox, BotProfile), <code>crates/rvb-live</code> (движок <code>engine.rs</code>, ИИ <code>ai.rs</code>), <code>crates/rvb-net</code> (HostSession/ClientSession, протокол), <code>src-tauri</code> (<code>commands.rs</code>, <code>session.rs</code>, <code>catalog.rs</code>, <code>hints.rs</code>). Фронтенд: <code>src/lib</code> (типы, IPC, метки, карты, course/debut/funnel/glossary/replay/sandboxExchange/sandboxExercises, toolManual, layout, builderDraft/Specs, completion), <code>src/store</code> (<code>gameStore.ts</code>, <code>exerciseStore.ts</code>), <code>src/components</code> (30+ компонентов, включая DebutShift, FieldManual, FirstContactHost, FunnelTracker, ExerciseHud/Panel/Debrief, ReplayModal, SandboxPanel, PostMortem), <code>src/index.css</code>. Данные: <code>scenarios/iron-harbor.json</code>, <code>scenarios/maps/*.json</code> (3), <code>scenarios/campaign/*.json</code> (12). Скрипты проверок — <code>scripts/verify-horizon1..4.mjs</code>, <code>verify-a11y</code>/<code>smoke-a11y.mjs</code>, <code>verify-hardcore.mjs</code>, <code>test-course.mjs</code>, <code>test-h4.mjs</code>, <code>verify-release.mjs</code>, <code>verify-build-repro.ps1</code>, <code>smoke-network.mjs</code>; отчёты — <code>reports/h0</code>…<code>reports/h4</code>, скриншоты — <code>docs/screenshots/</code>.
